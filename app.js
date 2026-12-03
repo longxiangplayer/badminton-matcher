@@ -1,4 +1,4 @@
-// Badminton Matcher v2.0.0
+// Badminton Matcher v2.0.1
 // Initialize Icons
 lucide.createIcons();
 
@@ -115,6 +115,24 @@ let matchState = getDefaultMatchState();
 // Variables for Drag & Click
 let draggedPlayerId = null;
 let clickedPlayerId = null;
+let isAnyTouchDragging = false;
+let pendingRemoteSync = false;
+
+function flushPendingRemoteSync() {
+    if (!pendingRemoteSync) return;
+    if (draggedPlayerId || isAnyTouchDragging || clickedPlayerId || isPlayerEditMode) return;
+    pendingRemoteSync = false;
+    const currentScrollY = window.scrollY;
+    const currentActiveView = document.querySelector('.view.active');
+    renderDatabaseList();
+    syncPoolWithPlayers();
+    renderMatchUI();
+    if (currentActiveView) {
+        restoreViewScrollPosition(currentActiveView.id);
+    } else {
+        window.scrollTo({ top: currentScrollY, behavior: 'instant' });
+    }
+}
 
 // --- CONFIGURATION ---
 // 規則預設值：
@@ -386,11 +404,16 @@ function applySettingsFromUI() {
     matchConfig.maxTeamDiff = cur.maxTeamDiff;
     matchConfig.maxPlayerGap = cur.maxPlayerGap;
 
-    matchState = readStateFromDOM();
+    if (pendingRemoteSync) {
+        pendingRemoteSync = false;
+    } else {
+        matchState = readStateFromDOM();
+    }
     matchState.activeCourts = matchState.activeCourts || [];
     updateCourtsArray(matchState.activeCourts, cur.activeCourtCount, matchState.pool, '場地 ');
     matchState.courts = matchState.courts || [];
     updateCourtsArray(matchState.courts, cur.preCourtCount, matchState.pool, '預備場 ');
+    syncPoolWithPlayers();
 
     saveCurrentSettingsSnapshot();
     const groupRef = getCurrentGroupDocRef();
@@ -398,7 +421,7 @@ function applySettingsFromUI() {
         recordLocalModification();
         groupRef.set({ matchConfig, matchState, lastModified: Date.now() }, { merge: true });
     }
-    renderMatchUI(true);
+    renderMatchUI(false);
 }
 
 function restoreSettingsUIFromSnapshot() {
@@ -551,6 +574,14 @@ function switchView(targetId, skipDirtyCheck = false) {
 
     if (currentActiveView) {
         saveViewScrollPosition(currentActiveView.id);
+    }
+    clickedPlayerId = null;
+    removeHighlights();
+    if (pendingRemoteSync && !draggedPlayerId && !isAnyTouchDragging && !isPlayerEditMode) {
+        pendingRemoteSync = false;
+        renderDatabaseList();
+        syncPoolWithPlayers();
+        renderMatchUI();
     }
 
     navBtns.forEach(b => {
@@ -894,7 +925,8 @@ function subscribeToGroupDoc(groupId) {
             renderShareModalContent(groupId);
         }
 
-        if (!draggedPlayerId && !clickedPlayerId && !isPlayerEditMode) {
+        if (!draggedPlayerId && !isAnyTouchDragging && !clickedPlayerId && !isPlayerEditMode) {
+            pendingRemoteSync = false;
             const currentScrollY = window.scrollY;
             const currentActiveView = document.querySelector('.view.active');
             renderDatabaseList();
@@ -905,6 +937,8 @@ function subscribeToGroupDoc(groupId) {
             } else {
                 window.scrollTo({ top: currentScrollY, behavior: 'instant' });
             }
+        } else {
+            pendingRemoteSync = true;
         }
     }, err => {
         console.error('Group snapshot error:', err);
@@ -939,7 +973,8 @@ addPlayerForm.addEventListener('submit', (e) => {
         };
         players.push(newPlayer);
         playerNameInput.value = '';
-        savePlayers();
+        syncPoolWithPlayers();
+        savePlayersAndMatchState();
         renderDatabaseList();
     }
 });
@@ -1118,8 +1153,9 @@ if (btnClearPoolMatches) {
                     p.lastCourtPlayerIds = null;
                 });
             }
-            savePlayers();
-            renderMatchUI(true);
+            syncPoolWithPlayers();
+            savePlayersAndMatchState();
+            renderMatchUI(false);
         }
     });
 }
@@ -1142,8 +1178,9 @@ if (btnClearRestStatus) {
                     }
                 });
             }
-            savePlayers();
-            renderMatchUI(true);
+            syncPoolWithPlayers();
+            savePlayersAndMatchState();
+            renderMatchUI(false);
             renderDatabaseList();
         }
     });
@@ -1164,7 +1201,11 @@ if (btnEditPlayersToggle) {
             btnEditPlayersToggle.innerHTML = `<i data-lucide="edit"></i> 進入編輯`;
         }
         lucide.createIcons();
-        renderDatabaseList();
+        if (!isPlayerEditMode && pendingRemoteSync) {
+            flushPendingRemoteSync();
+        } else {
+            renderDatabaseList();
+        }
     });
 }
 
@@ -1291,8 +1332,10 @@ function updatePlayingCount() {
 // STATE SYNCHRONIZATION FOR MATCH UI
 // ----------------------------------------------------
 function readStateFromDOM() {
+    const isMatchUIRendered = Boolean(activeCourtsContainer && activeCourtsContainer.children.length > 0);
+
     const activeCourts = [];
-    if (activeCourtsContainer && activeCourtsContainer.children.length > 0) {
+    if (isMatchUIRendered) {
         document.querySelectorAll('#activeCourtsContainer .court').forEach((courtEl, idx) => {
             const nameInput = courtEl.querySelector('.court-name-input');
             const name = nameInput ? nameInput.value.trim() : (`場地 ${idx + 1}`);
@@ -1302,9 +1345,10 @@ function readStateFromDOM() {
 
             const getP = (slot) => {
                 if (!slot) return null;
-                const pEl = slot.querySelector('.draggable-player');
+                const pEl = slot.querySelector('.draggable-player:not(.ghost-player)');
                 if (!pEl) return null;
-                return players.find(x => x.id === pEl.dataset.id) || null;
+                const found = players.find(x => x.id === pEl.dataset.id);
+                return (found && found.isPlaying !== false) ? found : null;
             };
 
             activeCourts.push({
@@ -1327,9 +1371,10 @@ function readStateFromDOM() {
 
             const getP = (slot) => {
                 if (!slot) return null;
-                const pEl = slot.querySelector('.draggable-player');
+                const pEl = slot.querySelector('.draggable-player:not(.ghost-player)');
                 if (!pEl) return null;
-                return players.find(x => x.id === pEl.dataset.id) || null;
+                const found = players.find(x => x.id === pEl.dataset.id);
+                return (found && found.isPlaying !== false) ? found : null;
             };
 
             courts.push({
@@ -1342,15 +1387,17 @@ function readStateFromDOM() {
     }
 
     const pool = [];
-    document.querySelectorAll('#restingPlayersList .draggable-player:not(.ghost-player)').forEach(pEl => {
-        const p = players.find(x => x.id === pEl.dataset.id);
-        if (p) pool.push(p);
-    });
+    if (isMatchUIRendered) {
+        document.querySelectorAll('#restingPlayersList .draggable-player:not(.ghost-player)').forEach(pEl => {
+            const p = players.find(x => x.id === pEl.dataset.id);
+            if (p && p.isPlaying !== false) pool.push(p);
+        });
+    }
 
     return {
         activeCourts: activeCourts.length ? activeCourts : (matchState.activeCourts || []),
         courts: courts.length ? courts : (matchState.courts || []),
-        pool: pool.length ? pool : (matchState.pool || [])
+        pool: isMatchUIRendered ? pool : (matchState.pool || [])
     };
 }
 
@@ -1363,35 +1410,62 @@ function syncPoolWithPlayers() {
     matchState.courts = matchState.courts || [];
     matchState.pool = matchState.pool || [];
 
+    const seenIds = new Set();
+
+    // Pass 1: 上場中場地去重並綁定最新球員物件
     for (let c of matchState.activeCourts) {
-        c.teamA = c.teamA.map(p => (p && activeMap.has(p.id)) ? activeMap.get(p.id) : null);
-        c.teamB = c.teamB.map(p => (p && activeMap.has(p.id)) ? activeMap.get(p.id) : null);
+        c.teamA = (c.teamA || [null, null]).map(p => {
+            if (p && activeMap.has(p.id) && !seenIds.has(p.id)) {
+                seenIds.add(p.id);
+                return activeMap.get(p.id);
+            }
+            return null;
+        });
+        c.teamB = (c.teamB || [null, null]).map(p => {
+            if (p && activeMap.has(p.id) && !seenIds.has(p.id)) {
+                seenIds.add(p.id);
+                return activeMap.get(p.id);
+            }
+            return null;
+        });
     }
+
+    // Pass 2: 預備場地去重並綁定最新球員物件
     for (let c of matchState.courts) {
-        c.teamA = c.teamA.map(p => (p && activeMap.has(p.id)) ? activeMap.get(p.id) : null);
-        c.teamB = c.teamB.map(p => (p && activeMap.has(p.id)) ? activeMap.get(p.id) : null);
+        c.teamA = (c.teamA || [null, null]).map(p => {
+            if (p && activeMap.has(p.id) && !seenIds.has(p.id)) {
+                seenIds.add(p.id);
+                return activeMap.get(p.id);
+            }
+            return null;
+        });
+        c.teamB = (c.teamB || [null, null]).map(p => {
+            if (p && activeMap.has(p.id) && !seenIds.has(p.id)) {
+                seenIds.add(p.id);
+                return activeMap.get(p.id);
+            }
+            return null;
+        });
     }
 
-    matchState.pool = matchState.pool
-        .filter(p => p && activeMap.has(p.id))
-        .map(p => activeMap.get(p.id));
-
-    const assignedIds = new Set();
-    matchState.activeCourts.forEach(c => {
-        c.teamA.forEach(p => p && assignedIds.add(p.id));
-        c.teamB.forEach(p => p && assignedIds.add(p.id));
-    });
-    matchState.courts.forEach(c => {
-        c.teamA.forEach(p => p && assignedIds.add(p.id));
-        c.teamB.forEach(p => p && assignedIds.add(p.id));
-    });
-    matchState.pool.forEach(p => p && assignedIds.add(p.id));
-
-    players.forEach(p => {
-        if (p.isPlaying !== false && !assignedIds.has(p.id)) {
-            matchState.pool.push(p);
+    // Pass 3: 候補區去重（排除已在場上或重複出現的 ID）
+    const dedupedPool = [];
+    matchState.pool.forEach(p => {
+        if (p && activeMap.has(p.id) && !seenIds.has(p.id)) {
+            seenIds.add(p.id);
+            dedupedPool.push(activeMap.get(p.id));
         }
     });
+
+    // Pass 4: 補齊任何已出席但尚未分配到任何場地與候補區的球員
+    players.forEach(p => {
+        if (p.isPlaying !== false && !seenIds.has(p.id)) {
+            seenIds.add(p.id);
+            dedupedPool.push(p);
+        }
+    });
+
+    matchState.pool = dedupedPool;
 }
 
 function syncStateBeforeMatchView() {
@@ -2380,6 +2454,8 @@ function createPlayerEl(p, state) {
         }
 
         el.addEventListener('dragstart', (e) => {
+            clickedPlayerId = null;
+            removeHighlights();
             draggedPlayerId = p.id;
             e.dataTransfer.effectAllowed = 'move';
             setTimeout(() => el.style.opacity = '0.5', 0);
@@ -2388,6 +2464,7 @@ function createPlayerEl(p, state) {
             draggedPlayerId = null;
             el.style.opacity = '1';
             removeHighlights();
+            if (pendingRemoteSync) flushPendingRemoteSync();
         });
 
         el.addEventListener('click', (e) => {
@@ -2395,6 +2472,7 @@ function createPlayerEl(p, state) {
             if (clickedPlayerId === p.id) {
                 clickedPlayerId = null;
                 el.classList.remove('selected-click');
+                if (pendingRemoteSync) flushPendingRemoteSync();
             } else {
                 if (clickedPlayerId) {
                     swapPlayersInDOM(clickedPlayerId, p.id);
@@ -2434,6 +2512,10 @@ function createPlayerEl(p, state) {
             // 超過 8px 判定為開始拖曳
             if (!isTouchDragging && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) {
                 isTouchDragging = true;
+                isAnyTouchDragging = true;
+                draggedPlayerId = p.id;
+                clickedPlayerId = null;
+                removeHighlights();
                 touchAvatar = el.cloneNode(true);
                 touchAvatar.classList.add('touch-drag-avatar');
                 touchAvatar.style.width = el.offsetWidth + 'px';
@@ -2466,7 +2548,10 @@ function createPlayerEl(p, state) {
 
         const handleTouchEnd = (e) => {
             if (isTouchDragging) {
+                if (e.touches && e.touches.length > 0) return;
                 isTouchDragging = false;
+                isAnyTouchDragging = false;
+                draggedPlayerId = null;
                 el.style.opacity = '1';
                 document.querySelectorAll('.slot.drag-over').forEach(s => s.classList.remove('drag-over'));
 
@@ -2475,6 +2560,7 @@ function createPlayerEl(p, state) {
                     touchAvatar = null;
                 }
 
+                let didMoveOrSwap = false;
                 const lastTouch = e.changedTouches ? e.changedTouches[0] : null;
                 if (lastTouch) {
                     const dropTarget = document.elementFromPoint(lastTouch.clientX, lastTouch.clientY);
@@ -2483,16 +2569,22 @@ function createPlayerEl(p, state) {
                         const targetPool = dropTarget.closest('#restingPlayersList');
 
                         if (targetSlot) {
-                            const existingPlayerEl = targetSlot.querySelector('.draggable-player');
+                            const existingPlayerEl = targetSlot.querySelector('.draggable-player:not(.ghost-player)');
                             if (existingPlayerEl && existingPlayerEl.dataset.id !== p.id) {
                                 swapPlayersInDOM(p.id, existingPlayerEl.dataset.id);
+                                didMoveOrSwap = true;
                             } else if (!existingPlayerEl) {
                                 movePlayerInDOM(p.id, targetSlot);
+                                didMoveOrSwap = true;
                             }
                         } else if (targetPool && state !== 'pool') {
                             movePlayerInDOM(p.id, restingPlayersList);
+                            didMoveOrSwap = true;
                         }
                     }
+                }
+                if (!didMoveOrSwap && pendingRemoteSync) {
+                    flushPendingRemoteSync();
                 }
             } else {
                 if (touchAvatar) {
@@ -2506,12 +2598,15 @@ function createPlayerEl(p, state) {
         el.addEventListener('touchend', handleTouchEnd);
         el.addEventListener('touchcancel', () => {
             isTouchDragging = false;
+            isAnyTouchDragging = false;
+            draggedPlayerId = null;
             el.style.opacity = '1';
             if (touchAvatar) {
                 touchAvatar.remove();
                 touchAvatar = null;
             }
             document.querySelectorAll('.slot.drag-over').forEach(s => s.classList.remove('drag-over'));
+            if (pendingRemoteSync) flushPendingRemoteSync();
         });
     }
 
@@ -2523,6 +2618,9 @@ function removeHighlights() {
 }
 
 function setupSlot(slotEl) {
+    if (!slotEl || slotEl.dataset.slotWired === 'true') return;
+    slotEl.dataset.slotWired = 'true';
+
     slotEl.addEventListener('dragover', (e) => {
         e.preventDefault();
         slotEl.classList.add('drag-over');
@@ -2534,30 +2632,38 @@ function setupSlot(slotEl) {
     slotEl.addEventListener('drop', (e) => {
         e.preventDefault();
         slotEl.classList.remove('drag-over');
-        if (draggedPlayerId) {
-            movePlayerInDOM(draggedPlayerId, slotEl);
+        const pid = draggedPlayerId;
+        draggedPlayerId = null;
+        if (pid) {
+            movePlayerInDOM(pid, slotEl);
         }
     });
 
     slotEl.addEventListener('click', () => {
         if (clickedPlayerId) {
-            movePlayerInDOM(clickedPlayerId, slotEl);
+            const pid = clickedPlayerId;
             clickedPlayerId = null;
             removeHighlights();
+            movePlayerInDOM(pid, slotEl);
         }
     });
 }
 
 function movePlayerInDOM(playerId, targetSlot) {
-    const playerEl = document.querySelector(`.draggable-player[data-id="${playerId}"]`);
+    if (!playerId || !targetSlot) return;
+    const playerEl = document.querySelector(`.draggable-player:not(.ghost-player)[data-id="${playerId}"]`);
     if (!playerEl) return;
 
     const sourceSlot = playerEl.parentElement;
+    if (targetSlot === sourceSlot) return;
+
     const selectEl = targetSlot.querySelector('.slot-select');
     if (selectEl) selectEl.remove();
 
-    if (targetSlot.children.length > 0 && targetSlot !== sourceSlot && !targetSlot.classList.contains('resting-list')) {
-        const existingPlayer = targetSlot.children[0];
+    const existingPlayer = !targetSlot.classList.contains('resting-list')
+        ? targetSlot.querySelector('.draggable-player:not(.ghost-player)')
+        : null;
+    if (existingPlayer && sourceSlot) {
         sourceSlot.appendChild(existingPlayer);
     }
 
@@ -2566,8 +2672,9 @@ function movePlayerInDOM(playerId, targetSlot) {
 }
 
 function swapPlayersInDOM(id1, id2) {
-    const el1 = document.querySelector(`.draggable-player[data-id="${id1}"]`);
-    const el2 = document.querySelector(`.draggable-player[data-id="${id2}"]`);
+    if (!id1 || !id2 || id1 === id2) return;
+    const el1 = document.querySelector(`.draggable-player:not(.ghost-player)[data-id="${id1}"]`);
+    const el2 = document.querySelector(`.draggable-player:not(.ghost-player)[data-id="${id2}"]`);
     if (!el1 || !el2) return;
 
     const p1 = el1.parentNode;
@@ -2582,11 +2689,16 @@ function swapPlayersInDOM(id1, id2) {
 
 function forceStateSync() {
     matchState = readStateFromDOM();
+    syncPoolWithPlayers();
+    const prevScrollY = window.scrollY;
     const groupRef = getCurrentGroupDocRef();
-    if (!groupRef || !hasLoadedCurrentGroup) return;
-    const now = Date.now();
-    recordLocalModification();
-    groupRef.set({ matchState, lastModified: now }, { merge: true });
+    if (groupRef && hasLoadedCurrentGroup) {
+        const now = Date.now();
+        recordLocalModification();
+        groupRef.set({ matchState, lastModified: now }, { merge: true });
+    }
+    renderMatchUI();
+    window.scrollTo({ top: prevScrollY, behavior: 'instant' });
 }
 
 function updateCourtLevelSums() {
@@ -2613,6 +2725,10 @@ function updateCourtLevelSums() {
 // (橫版：上場中在上方、預備場地在下方；直版：預備場地在左邊、上場中在右邊)
 // ----------------------------------------------------
 function renderMatchUI(shouldSave = false) {
+    clickedPlayerId = null;
+    removeHighlights();
+    document.querySelectorAll('.touch-drag-avatar').forEach(a => a.remove());
+
     const courtsWrapper = document.getElementById('courtsWrapper');
     if (courtsWrapper) {
         courtsWrapper.classList.toggle('is-vertical-layout', isCourtVertical);
@@ -2817,17 +2933,24 @@ function renderMatchUI(shouldSave = false) {
 
     // 幽靈球員 (場上打球者，以半透明放在候補區尾端)
     const ghostPlayers = [];
+    const ghostSeen = new Set();
+    const pushGhost = (p) => {
+        if (p && !ghostSeen.has(p.id)) {
+            ghostSeen.add(p.id);
+            ghostPlayers.push(p);
+        }
+    };
     matchState.courts.forEach(c => {
-        if (c.teamA[0]) ghostPlayers.push(c.teamA[0]);
-        if (c.teamA[1]) ghostPlayers.push(c.teamA[1]);
-        if (c.teamB[0]) ghostPlayers.push(c.teamB[0]);
-        if (c.teamB[1]) ghostPlayers.push(c.teamB[1]);
+        pushGhost(c.teamA[0]);
+        pushGhost(c.teamA[1]);
+        pushGhost(c.teamB[0]);
+        pushGhost(c.teamB[1]);
     });
     matchState.activeCourts.forEach(c => {
-        if (c.teamA[0]) ghostPlayers.push(c.teamA[0]);
-        if (c.teamA[1]) ghostPlayers.push(c.teamA[1]);
-        if (c.teamB[0]) ghostPlayers.push(c.teamB[0]);
-        if (c.teamB[1]) ghostPlayers.push(c.teamB[1]);
+        pushGhost(c.teamA[0]);
+        pushGhost(c.teamA[1]);
+        pushGhost(c.teamB[0]);
+        pushGhost(c.teamB[1]);
     });
 
     ghostPlayers.forEach(p => {
@@ -2855,12 +2978,9 @@ function renderMatchUI(shouldSave = false) {
             select.addEventListener('change', (e) => {
                 const pId = e.target.value;
                 if (pId) {
-                    const playerEl = document.querySelector(`.draggable-player[data-id="${pId}"]`);
-                    if (playerEl) {
-                        slot.innerHTML = '';
-                        slot.appendChild(playerEl);
-                        forceStateSync();
-                    }
+                    clickedPlayerId = null;
+                    removeHighlights();
+                    movePlayerInDOM(pId, slot);
                 }
             });
             slot.appendChild(select);

@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>羽球分隊系統</title>
-    <link rel="stylesheet" href="style.css?v=2.0.1">
+    <link rel="stylesheet" href="style.css?v=2.0.2">
     <!-- Google Fonts -->
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <!-- Lucide Icons -->
@@ -34,7 +34,7 @@
         <div class="auth-card">
             <div class="auth-brand">
                 <div class="auth-brand-icon"><i data-lucide="feather"></i></div>
-                <h1>羽球分隊系統 <small class="version-tag">v2.0.1</small></h1>
+                <h1>羽球分隊系統 <small class="version-tag">v2.0.2</small></h1>
                 <p>登入以管理您的專屬球員資料庫與多群組</p>
             </div>
 
@@ -82,7 +82,7 @@
             <div class="logo">
                 <i data-lucide="feather"></i>
                 <h1>
-                    羽球分隊系統 <small class="version-tag">v2.0.1</small>
+                    羽球分隊系統 <small class="version-tag">v2.0.2</small>
                     <button id="btnToggleCourtOrientation" class="btn-orientation-toggle" title="切換場地排列 (橫式 / 直式)">
                         <i data-lucide="rows-2"></i> <span id="orientationLabel">橫式</span>
                     </button>
@@ -340,7 +340,7 @@
                             <i data-lucide="layers" class="group-bar-icon"></i>
                             <select id="activeGroupSelect" class="group-select" title="切換目前球員群組"></select>
                         </div>
-                        <button type="button" id="btnOpenGroupManager" class="account-bar-btn" title="新增、管理、匯入或加入共享群組">
+                        <button type="button" id="btnOpenGroupManager" class="account-bar-btn" title="新增、管理或加入共享群組">
                             <i data-lucide="folder-cog"></i> <span>群組</span>
                         </button>
                         <button type="button" id="btnOpenGroupNewTab" class="account-bar-btn" title="在新分頁多開此群組">
@@ -509,7 +509,6 @@
                             <li><b>專屬帳號資料庫</b>：支援 Google 一鍵登入與 Email 註冊登入，不同帳號各自擁有獨立的球員名單與場地資料，互不干擾。</li>
                             <li><b>多群組管理與分頁多開</b>：於「<b>球員管理</b>」頁面上方點擊「<b>群組</b>」可建立多個不同球團（如週二社團、週六臨打）；點擊群組列右側的 <b>↗ 新分頁圖示</b>，可透過網址 <code>?group=群組ID</code> 同時多開多個群組視窗並各自即時同步，重新整理也不會跳群組。</li>
                             <li><b>跨帳號共享碼協作</b>：群組建立者點擊「球員管理」上方的 <b>共享圖示</b> 可開啟共享並取得專屬代碼（例：<code>BM-8K4P29</code>）；另一位球友登入自己帳號後，於「群組 ➔ 輸入共享碼加入」即可一起即時控場排隊，建立者亦可隨時關閉共享或移除成員。</li>
-                            <li><b>舊版 v1.0.0 資料無痛匯入</b>：原本舊版資料仍安全保留，登入後於「球員管理 ➔ 群組」下方選擇「<b>匯入目前群組</b>」或「<b>另建新群組匯入</b>」即可將名單、場地與設定完整匯入。</li>
                         </ul>
                     </div>
                 </div>
@@ -708,26 +707,6 @@
                         <!-- 動態渲染群組卡片 -->
                     </div>
                 </div>
-
-                <!-- 4. 舊版 v1.0.0 資料無痛匯入 -->
-                <div class="group-section-box legacy-import-box">
-                    <div style="display: flex; flex-direction: column; gap: 0.6rem;">
-                        <div>
-                            <div style="font-weight: 700; font-size: 0.88rem; color: #fbbf24; display: flex; align-items: center; gap: 0.35rem;">
-                                <i data-lucide="database-backup" style="width: 15px; height: 15px;"></i> 舊版 (v1.0.0) 資料搬家
-                            </div>
-                            <p style="font-size: 0.75rem; color: var(--text-muted); margin: 0.2rem 0 0 0;">原始資料仍安全保留於舊版空間，可複製匯入至目前群組或另建新群組。</p>
-                        </div>
-                        <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
-                            <button type="button" id="btnImportLegacyToCurrent" class="btn outline-btn" style="padding: 0.45rem 0.85rem; font-size: 0.8rem; border-color: rgba(251,191,36,0.5); color: #fbbf24; white-space: nowrap;">
-                                <i data-lucide="download"></i> 匯入目前群組
-                            </button>
-                            <button type="button" id="btnImportLegacyNewGroup" class="btn outline-btn" style="padding: 0.45rem 0.85rem; font-size: 0.8rem; border-color: rgba(16,185,129,0.5); color: #34d399; white-space: nowrap;">
-                                <i data-lucide="folder-plus"></i> 另建新群組匯入
-                            </button>
-                        </div>
-                    </div>
-                </div>
             </div>
         </div>
     </div>
@@ -774,6 +753,6 @@
         </div>
     </div>
 
-    <script src="app.js?v=2.0.1"></script>
+    <script src="app.js?v=2.0.2"></script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-/* Badminton Matcher v2.0.1 */
+/* Badminton Matcher v2.0.2 */
 :root {
     --bg-color: #0f172a;
     --card-bg: rgba(30, 41, 59, 0.7);
@@ -1971,10 +1971,12 @@ select:hover, input[type='checkbox']:hover { cursor: pointer; filter: brightness
     display: inline-flex;
     align-items: center;
     gap: 0.35rem;
+    max-width: 100%;
+    min-width: 0;
     background: rgba(15, 23, 42, 0.8);
     border: 1px solid rgba(255, 255, 255, 0.15);
     border-radius: 0.5rem;
-    padding: 0.22rem 0.5rem;
+    padding: 0.28rem 0.55rem;
 }
 .group-bar-icon {
     width: 14px;
@@ -1986,9 +1988,12 @@ select:hover, input[type='checkbox']:hover { cursor: pointer; filter: brightness
     background: transparent;
     border: none;
     color: white;
-    font-size: 0.84rem;
+    font-size: clamp(0.76rem, 2.2vw, 0.86rem);
     font-weight: 600;
-    max-width: 185px;
+    width: auto;
+    max-width: min(320px, 65vw);
+    padding: 0.1rem 0.25rem 0.1rem 0.1rem;
+    text-overflow: ellipsis;
     outline: none;
     cursor: pointer;
 }
@@ -2139,12 +2144,6 @@ select:hover, input[type='checkbox']:hover { cursor: pointer; filter: brightness
     flex-wrap: wrap;
     margin-left: auto;
 }
-.legacy-import-box {
-    background: rgba(251, 191, 36, 0.06);
-    border: 1px solid rgba(251, 191, 36, 0.28);
-    border-radius: 0.65rem;
-    padding: 0.75rem 0.85rem;
-}
 .share-code-box {
     background: rgba(15, 23, 42, 0.75);
     border: 1px solid var(--border);
@@ -2188,7 +2187,7 @@ select:hover, input[type='checkbox']:hover { cursor: pointer; filter: brightness
         padding: 0.4rem 0.5rem;
     }
     .group-select {
-        max-width: 135px;
+        max-width: min(240px, 60vw);
     }
     .user-account-pill {
         max-width: 105px;

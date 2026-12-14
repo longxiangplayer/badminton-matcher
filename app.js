@@ -1,4 +1,4 @@
-// Badminton Matcher v2.0.1
+// Badminton Matcher v2.0.2
 // Initialize Icons
 lucide.createIcons();
 
@@ -879,13 +879,17 @@ function subscribeToGroupDoc(groupId) {
 
         if (!doc.exists) {
             hasLoadedCurrentGroup = false;
+            const wasSelfDeleted = selfDeletedGroupIds.has(groupId);
+            if (wasSelfDeleted) selfDeletedGroupIds.delete(groupId);
             const remaining = userGroups.filter(g => g.id !== groupId);
             if (remaining.length > 0) {
-                alert('目前群組已被建立者刪除或您已被移出，將切換至其他可用群組。');
+                if (!wasSelfDeleted) {
+                    alert('目前群組已被建立者刪除或您已被移出，將切換至其他可用群組。');
+                }
                 subscribeToGroupDoc(remaining[0].id);
             } else if (currentUser) {
-                alert('目前群組已不存在，將為您建立一個新群組。');
-                createGroup('我的羽球群組');
+                // 由群組列表監聽統一負責建立預設群組，避免重複建立
+                ensureDefaultGroup();
             }
             return;
         }
@@ -3232,6 +3236,24 @@ function openPlayerStatusModal(playerId) {
 // ----------------------------------------------------
 let sharingModalGroupId = null;
 
+function fitGroupSelectFontSize(selectEl) {
+    if (!selectEl) return;
+    const selectedOpt = selectEl.options[selectEl.selectedIndex];
+    const label = selectedOpt ? (selectedOpt.textContent || '') : '';
+    selectEl.title = label || '切換目前球員群組';
+    let weightedLen = 0;
+    for (const ch of label) {
+        weightedLen += ch.charCodeAt(0) > 127 ? 1.8 : 1;
+    }
+    if (weightedLen > 28) {
+        selectEl.style.fontSize = '0.72rem';
+    } else if (weightedLen > 22) {
+        selectEl.style.fontSize = '0.78rem';
+    } else {
+        selectEl.style.fontSize = '';
+    }
+}
+
 function renderTopAccountBar() {
     const selectEl = document.getElementById('activeGroupSelect');
     const userNameEl = document.getElementById('userAccountName');
@@ -3251,6 +3273,7 @@ function renderTopAccountBar() {
         if (g.id === currentGroupId) opt.selected = true;
         selectEl.appendChild(opt);
     });
+    fitGroupSelectFontSize(selectEl);
 }
 
 function renderGroupManagerList() {
@@ -3382,8 +3405,53 @@ function closeGroupManagerModal() {
     if (modal) modal.style.display = 'none';
 }
 
-async function createGroup(name, initialData = null) {
+let authSessionEpoch = 0;
+let defaultGroupCreationPromise = null;
+let pendingDefaultGroupId = null;
+const selfDeletedGroupIds = new Set();
+const deletingGroupIds = new Set();
+const leavingGroupIds = new Set();
+
+function ensureDefaultGroup() {
+    if (!currentUser) return Promise.resolve(null);
+    if (defaultGroupCreationPromise) return defaultGroupCreationPromise;
+    if (Array.isArray(userGroups) && userGroups.length > 0) return Promise.resolve(null);
+
+    const uid = currentUser.uid;
+    const lockKey = 'defaultGroupCreateLock_' + uid;
+    const now = Date.now();
+    try {
+        const existingLock = Number(localStorage.getItem(lockKey) || '0');
+        if (existingLock && (now - existingLock) < 6000) {
+            return Promise.resolve(null);
+        }
+        localStorage.setItem(lockKey, String(now));
+    } catch (e) {}
+
+    let createdPromise = null;
+    createdPromise = createGroup('我的羽球群組', null, { isDefault: true })
+        .catch(err => {
+            console.error('Create default group error:', err);
+            return null;
+        })
+        .finally(() => {
+            if (defaultGroupCreationPromise === createdPromise) {
+                defaultGroupCreationPromise = null;
+                pendingDefaultGroupId = null;
+            }
+            try {
+                if (localStorage.getItem(lockKey) === String(now)) {
+                    localStorage.removeItem(lockKey);
+                }
+            } catch (e) {}
+        });
+    defaultGroupCreationPromise = createdPromise;
+    return createdPromise;
+}
+
+async function createGroup(name, initialData = null, options = null) {
     if (!currentUser) return null;
+    const epoch = authSessionEpoch;
     const trimmedName = (name || '').trim() || '我的羽球群組';
     const uid = currentUser.uid;
     const displayName = getUserDisplayName(currentUser);
@@ -3416,9 +3484,17 @@ async function createGroup(name, initialData = null) {
     const batch = db.batch();
     batch.set(groupRef, groupDocData);
     batch.set(db.collection('shareCodes').doc(shareCode), shareDocData);
+    if (options && options.isDefault) {
+        pendingDefaultGroupId = groupRef.id;
+    }
     await batch.commit();
 
-    subscribeToGroupDoc(groupRef.id);
+    if (authSessionEpoch !== epoch || !currentUser || currentUser.uid !== uid || selfDeletedGroupIds.has(groupRef.id)) {
+        return null;
+    }
+    if (currentGroupId !== groupRef.id) {
+        subscribeToGroupDoc(groupRef.id);
+    }
     return groupRef.id;
 }
 
@@ -3445,32 +3521,56 @@ async function renameGroup(groupId) {
 async function deleteGroup(groupId) {
     const g = userGroups.find(x => x.id === groupId);
     if (!g || !currentUser || g.ownerUid !== currentUser.uid) return;
+    if (deletingGroupIds.has(groupId)) return;
 
-    if (!confirm(`確定要永久刪除群組「${g.name}」嗎？\n此群組內的球員名單、場地與設定都會一併移除，無法復原。`)) {
-        return;
-    }
+    deletingGroupIds.add(groupId);
+    try {
+        if (!confirm(`確定要永久刪除群組「${g.name}」嗎？\n此群組內的球員名單、場地與設定都會一併移除，無法復原。`)) {
+            return;
+        }
 
-    const batch = db.batch();
-    batch.delete(db.collection('groups').doc(groupId));
-    if (g.shareCode) {
-        batch.delete(db.collection('shareCodes').doc(g.shareCode));
+        const batch = db.batch();
+        batch.delete(db.collection('groups').doc(groupId));
+        if (g.shareCode) {
+            batch.delete(db.collection('shareCodes').doc(g.shareCode));
+        }
+        selfDeletedGroupIds.add(groupId);
+        if (groupId === pendingDefaultGroupId) {
+            defaultGroupCreationPromise = null;
+            pendingDefaultGroupId = null;
+        }
+        await batch.commit();
+    } catch (err) {
+        selfDeletedGroupIds.delete(groupId);
+        console.error('Delete group error:', err);
+        alert('刪除群組失敗：' + (err.message || err));
+    } finally {
+        deletingGroupIds.delete(groupId);
     }
-    await batch.commit();
 }
 
 async function leaveGroup(groupId) {
     const g = userGroups.find(x => x.id === groupId);
     if (!g || !currentUser || g.ownerUid === currentUser.uid) return;
+    if (leavingGroupIds.has(groupId)) return;
 
-    if (!confirm(`確定要退出共享群組「${g.name}」嗎？\n（建立者與其他成員的資料不受影響）`)) {
-        return;
+    leavingGroupIds.add(groupId);
+    try {
+        if (!confirm(`確定要退出共享群組「${g.name}」嗎？\n（建立者與其他成員的資料不受影響）`)) {
+            return;
+        }
+
+        const updatePayload = {
+            memberUids: firebase.firestore.FieldValue.arrayRemove(currentUser.uid)
+        };
+        updatePayload[`memberNames.${currentUser.uid}`] = firebase.firestore.FieldValue.delete();
+        await db.collection('groups').doc(groupId).update(updatePayload);
+    } catch (err) {
+        console.error('Leave group error:', err);
+        alert('退出群組失敗：' + (err.message || err));
+    } finally {
+        leavingGroupIds.delete(groupId);
     }
-
-    const updatePayload = {
-        memberUids: firebase.firestore.FieldValue.arrayRemove(currentUser.uid)
-    };
-    updatePayload[`memberNames.${currentUser.uid}`] = firebase.firestore.FieldValue.delete();
-    await db.collection('groups').doc(groupId).update(updatePayload);
 }
 
 async function joinGroupByShareCode(rawCode) {
@@ -3639,67 +3739,6 @@ async function regenerateGroupShareCode(groupId) {
     await batch.commit();
 }
 
-async function importLegacyData(mode = 'current') {
-    if (!currentUser) return;
-    try {
-        const legacyDoc = await db.collection('badminton').doc('state').get();
-        if (!legacyDoc.exists) {
-            alert('雲端找不到舊版 (v1.0.0) 資料！');
-            return;
-        }
-        const legacy = legacyDoc.data() || {};
-        const legacyPlayers = Array.isArray(legacy.players) ? legacy.players : [];
-        const legacyMatchState = legacy.matchState || getDefaultMatchState();
-        const legacyMatchConfig = legacy.matchConfig ? Object.assign(getDefaultMatchConfig(), legacy.matchConfig) : getDefaultMatchConfig();
-
-        if (legacyPlayers.length === 0) {
-            alert('舊版 (v1.0.0) 資料中目前沒有任何球員可供匯入。');
-            return;
-        }
-
-        if (mode === 'current') {
-            if (!currentGroupId) {
-                alert('目前沒有選取任何群組，請改用「另建新群組匯入」。');
-                return;
-            }
-            const curName = currentGroupMeta ? currentGroupMeta.name : '目前群組';
-            const existingCount = Array.isArray(players) ? players.length : 0;
-            const overwriteHint = existingCount > 0
-                ? `\n⚠️ 注意：目前群組已有 ${existingCount} 位球員，匯入將會覆蓋目前群組的球員與場地狀態！`
-                : '';
-            if (!confirm(`偵測到舊版資料共有 ${legacyPlayers.length} 位球員。\n\n確定要匯入到目前群組「${curName}」嗎？${overwriteHint}`)) {
-                return;
-            }
-            const now = Date.now();
-            await db.collection('groups').doc(currentGroupId).set({
-                players: legacyPlayers,
-                matchState: legacyMatchState,
-                matchConfig: legacyMatchConfig,
-                lastModified: now
-            }, { merge: true });
-            closeGroupManagerModal();
-            alert(`已成功匯入 ${legacyPlayers.length} 位球員至「${curName}」！（原始舊版資料仍安全保留）`);
-            return;
-        }
-
-        // mode === 'new'
-        if (!confirm(`偵測到舊版資料共有 ${legacyPlayers.length} 位球員。\n\n確定要另建新群組「舊版匯入群組」並完整匯入嗎？（不會影響目前群組，原始舊版資料亦保持不動）`)) {
-            return;
-        }
-
-        await createGroup('舊版匯入群組', {
-            players: legacyPlayers,
-            matchState: legacyMatchState,
-            matchConfig: legacyMatchConfig
-        });
-        closeGroupManagerModal();
-        alert(`已成功建立「舊版匯入群組」並匯入 ${legacyPlayers.length} 位球員！`);
-    } catch (err) {
-        console.error('Import legacy data error:', err);
-        alert('匯入舊版資料失敗：' + (err.message || err));
-    }
-}
-
 function subscribeToUserGroups(user) {
     if (!user) return;
     if (unsubscribeGroupsList) {
@@ -3707,11 +3746,14 @@ function subscribeToUserGroups(user) {
         unsubscribeGroupsList = null;
     }
 
-    let isCreatingDefaultGroup = false;
+    let hasReceivedServerGroupsSnapshot = false;
 
     unsubscribeGroupsList = db.collection('groups')
         .where('memberUids', 'array-contains', user.uid)
         .onSnapshot(snapshot => {
+            if (!snapshot.metadata.fromCache) {
+                hasReceivedServerGroupsSnapshot = true;
+            }
             const list = [];
             snapshot.forEach(doc => {
                 list.push(Object.assign({ id: doc.id }, doc.data()));
@@ -3730,11 +3772,8 @@ function subscribeToUserGroups(user) {
             }
 
             if (userGroups.length === 0) {
-                if (!isCreatingDefaultGroup) {
-                    isCreatingDefaultGroup = true;
-                    createGroup('我的羽球群組').finally(() => {
-                        isCreatingDefaultGroup = false;
-                    });
+                if (hasReceivedServerGroupsSnapshot || !snapshot.metadata.fromCache) {
+                    ensureDefaultGroup();
                 }
                 return;
             }
@@ -3908,8 +3947,6 @@ function getFriendlyAuthError(err) {
     const btnCreateGroup = document.getElementById('btnCreateGroup');
     const joinShareCodeInput = document.getElementById('joinShareCodeInput');
     const btnJoinByShareCode = document.getElementById('btnJoinByShareCode');
-    const btnImportLegacyToCurrent = document.getElementById('btnImportLegacyToCurrent');
-    const btnImportLegacyNewGroup = document.getElementById('btnImportLegacyNewGroup');
 
     const groupShareModal = document.getElementById('groupShareModal');
     const btnCloseShareModal = document.getElementById('btnCloseShareModal');
@@ -3920,6 +3957,7 @@ function getFriendlyAuthError(err) {
 
     if (activeGroupSelect) {
         activeGroupSelect.addEventListener('change', (e) => {
+            fitGroupSelectFontSize(e.target);
             if (e.target.value && e.target.value !== currentGroupId) {
                 subscribeToGroupDoc(e.target.value);
             }
@@ -3975,28 +4013,6 @@ function getFriendlyAuthError(err) {
         });
     }
 
-    if (btnImportLegacyToCurrent) {
-        btnImportLegacyToCurrent.addEventListener('click', async () => {
-            btnImportLegacyToCurrent.disabled = true;
-            try {
-                await importLegacyData('current');
-            } finally {
-                btnImportLegacyToCurrent.disabled = false;
-            }
-        });
-    }
-
-    if (btnImportLegacyNewGroup) {
-        btnImportLegacyNewGroup.addEventListener('click', async () => {
-            btnImportLegacyNewGroup.disabled = true;
-            try {
-                await importLegacyData('new');
-            } finally {
-                btnImportLegacyNewGroup.disabled = false;
-            }
-        });
-    }
-
     if (btnCloseShareModal) btnCloseShareModal.addEventListener('click', closeGroupShareModal);
     if (groupShareModal) {
         groupShareModal.addEventListener('click', (e) => {
@@ -4041,6 +4057,10 @@ function getFriendlyAuthError(err) {
     if (btnLogout) {
         btnLogout.addEventListener('click', async () => {
             if (!confirm('確定要登出目前帳號嗎？')) return;
+            authSessionEpoch++;
+            defaultGroupCreationPromise = null;
+            pendingDefaultGroupId = null;
+            selfDeletedGroupIds.clear();
             if (unsubscribeGroupDoc) { unsubscribeGroupDoc(); unsubscribeGroupDoc = null; }
             if (unsubscribeGroupsList) { unsubscribeGroupsList(); unsubscribeGroupsList = null; }
             currentGroupId = null;
@@ -4065,6 +4085,20 @@ function getFriendlyAuthError(err) {
 
     // Auth State Observer
     auth.onAuthStateChanged(user => {
+        const prevUid = currentUser ? currentUser.uid : null;
+        const nextUid = user ? user.uid : null;
+        if (prevUid !== nextUid) {
+            authSessionEpoch++;
+            defaultGroupCreationPromise = null;
+            pendingDefaultGroupId = null;
+            selfDeletedGroupIds.clear();
+            if (unsubscribeGroupDoc) { unsubscribeGroupDoc(); unsubscribeGroupDoc = null; }
+            if (unsubscribeGroupsList) { unsubscribeGroupsList(); unsubscribeGroupsList = null; }
+            userGroups = [];
+            currentGroupId = null;
+            currentGroupMeta = null;
+            hasLoadedCurrentGroup = false;
+        }
         if (user) {
             currentUser = user;
             if (authOverlay) authOverlay.style.display = 'none';
